@@ -1,0 +1,82 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  // The URL is now handled in prisma.config.ts
+}
+
+model User {
+  id                  Int      @id @default(autoincrement())
+  name                String
+  email               String   @unique
+  passwordHash        String   @map("password_hash")
+  age                 Int?    
+  gender              String?  
+  weightKg            Decimal? @db.Decimal(5, 2) @map("weight_kg")
+  heightCm            Decimal? @db.Decimal(5, 2) @map("height_cm")
+  goalWeightKg        Decimal? @db.Decimal(5, 2) @map("goal_weight_kg")
+  activityLevel       String   @default("moderate") @map("activity_level") 
+  dailyCalorieTarget  Int      @default(2500) @map("daily_calorie_target")
+  createdAt           DateTime @default(now()) @map("created_at")
+
+  aiPlans             AiPlan[]
+  manualPlans         ManualPlan[]
+
+  @@map("users")
+}
+
+model AiPlan {
+  id               Int         @id @default(autoincrement())
+  userId           Int         @map("user_id")
+  name             String
+  durationWeeks    Int         @map("duration_weeks")
+  startDate        DateTime    @default(now()) @map("start_date")
+  nextAnalysisDate DateTime    @map("next_analysis_date")
+  workoutData      Json        @map("workout_data")
+  dietData         Json?        @map("diet_data")
+  isActive         Boolean     @default(true) @map("is_active")
+
+  user             User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  images           PlanImage[]
+
+  @@map("ai_plans")
+}
+
+model PlanImage {
+  id        Int      @id @default(autoincrement())
+  planId    Int      @map("plan_id")
+  imageKey  String   @map("image_key")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  plan      AiPlan   @relation(fields: [planId], references: [id], onDelete: Cascade)
+
+  @@map("plan_images")
+}
+
+model ManualPlan {
+  id            Int      @id @default(autoincrement())
+  userId        Int      @map("user_id")
+  name          String   // e.g., "My Custom PPL Split"
+  exercises     Json     // This will now hold the entire week's structure
+  isActive      Boolean  @default(true) @map("is_active")
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  images        ManualPlanImage[] 
+
+  @@map("manual_plans")
+}
+
+
+model ManualPlanImage {
+  id           Int        @id @default(autoincrement())
+  manualPlanId Int        @map("manual_plan_id")
+  imageKey     String     @map("image_key")
+  createdAt    DateTime   @default(now()) @map("created_at")
+
+  manualPlan   ManualPlan @relation(fields: [manualPlanId], references: [id], onDelete: Cascade)
+
+  @@map("manual_plan_images")
+}
