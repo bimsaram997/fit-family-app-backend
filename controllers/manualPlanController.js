@@ -56,39 +56,51 @@ const getManualUploadUrl = async (req, res) => {
 const createManualPlan = async (req, res) => {
   try {
     const userId = req.user.UserId;
-    // 1. WE NOW EXPECT 'workoutData' INSTEAD OF 'dayOfWeek'
     const { name, workoutData, imageKeys, force } = req.body;
 
-    // 2. VALIDATION: Check if workoutData exists and has exercises
     if (!name || !workoutData || !workoutData.exercises || workoutData.exercises.length === 0) {
       return res.status(400).json({ error: 'Name, workout data, and at least one exercise are required.' });
     }
 
-    // Check if active plan exists
-    const existingPlan = await prisma.manualPlan.findFirst({
+    // 1. Check if ANY manual plan is active
+    const existingManualPlan = await prisma.manualPlan.findFirst({
       where: { userId, isActive: true }
     });
 
-    if (existingPlan && !force) {
+    // 2. NEW: Check if an AI plan is active
+    const existingAiPlan = await prisma.aiPlan.findFirst({
+      where: { userId, isActive: true }
+    });
+
+    // If either exists, and force is false, ask the user
+    if ((existingManualPlan || existingAiPlan) && !force) {
       return res.status(400).json({ 
         error: 'ACTIVE_PLAN_EXISTS', 
-        message: 'You already have an active manual plan. Do you want to replace it?' 
+        message: 'You already have an active plan (Manual or AI). Do you want to deactivate it and replace it with this new manual plan?' 
       });
     }
 
-    if (existingPlan && force) {
-      await prisma.manualPlan.update({
-        where: { id: existingPlan.id },
+    // If force is true, deactivate whatever is currently active
+    if (existingManualPlan && force) {
+      await prisma.manualPlan.updateMany({
+        where: { userId, isActive: true },
+        data: { isActive: false }
+      });
+    }
+    if (existingAiPlan && force) {
+      await prisma.aiPlan.updateMany({
+        where: { userId, isActive: true },
         data: { isActive: false }
       });
     }
 
-    // 3. SAVE: Save the workoutData directly to the 'exercises' JSON column
+    // Create the new manual plan
     const newPlan = await prisma.manualPlan.create({
       data: {
         userId,
         name,
-        exercises: workoutData, // Save the entire JSON object
+        exercises: workoutData,
+        isActive: true,
         images: {
           create: imageKeys ? imageKeys.map((key) => ({ imageKey: key })) : []
         }
@@ -101,20 +113,25 @@ const createManualPlan = async (req, res) => {
     res.status(500).json({ error: 'Server error creating manual plan' });
   }
 };
-
 // 3. Get All Active Manual Plans
 const getManualPlans = async (req, res) => {
   try {
-    const userId = req.user.UserId;
+    const userId = req.user?.UserId;
+
+    if (!userId) {
+      return res.status(401).json({ error: 'Unauthorized: missing user ID' });
+    }
+
     const plans = await prisma.manualPlan.findMany({
-      where: { userId, isActive: true }, // Only fetch active plans
-      orderBy: { dayOfWeek: 'asc' },
-      include: { images: true } 
+      where: { userId, isActive: true },
+      orderBy: { createdAt: 'desc' },
+      include: { images: true },
     });
-    res.json(plans);
+
+    return res.status(200).json(plans);
   } catch (err) {
-    console.error(err);
-    res.status(500).json({ error: 'Server error fetching plans' });
+    console.error('Error fetching manual plans:', err);
+    return res.status(500).json({ error: 'Server error fetching plans' });
   }
 };
 
@@ -137,9 +154,63 @@ const deleteManualPlan = async (req, res) => {
   }
 };
 
+// 5. Update Manual Plan
+const updateManualPlan = async (req, res) => {
+  try {
+    const userId = req.user?.UserId;
+    const planId = parseInt(req.params.id, 10);
+    const { name, workoutData, exercises, isActive } = req.body;
+
+    if (!userId) {
+      return res.status(401).json({ error: 'Unauthorized: missing user ID' });
+    }
+
+    if (Number.isNaN(planId)) {
+      return res.status(400).json({ error: 'Invalid plan ID' });
+    }
+
+    const existingPlan = await prisma.manualPlan.findUnique({
+      where: { id: planId },
+    });
+
+    if (!existingPlan || existingPlan.userId !== userId) {
+      return res.status(404).json({ error: 'Plan not found' });
+    }
+
+    // Support either workoutData (from frontend) or exercises directly
+    const nextExercises = workoutData ?? exercises;
+
+    const dataToUpdate = {};
+    if (typeof name === 'string' && name.trim().length > 0) {
+      dataToUpdate.name = name.trim();
+    }
+    if (nextExercises !== undefined) {
+      dataToUpdate.exercises = nextExercises;
+    }
+    if (typeof isActive === 'boolean') {
+      dataToUpdate.isActive = isActive;
+    }
+
+    const updatedPlan = await prisma.manualPlan.update({
+      where: { id: planId },
+      data: dataToUpdate,
+      include: { images: true },
+    });
+
+    return res.status(200).json({
+      message: 'Manual plan updated successfully',
+      plan: updatedPlan,
+    });
+  } catch (err) {
+    console.error('Error updating manual plan:', err);
+    return res.status(500).json({ error: 'Server error updating manual plan' });
+  }
+};
+
 module.exports = { 
   getManualUploadUrl, 
   createManualPlan, 
   getManualPlans, 
-  deleteManualPlan 
+  deleteManualPlan,
+  updateManualPlan
 };

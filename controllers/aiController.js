@@ -30,7 +30,7 @@ const calculateEndDate = (startDate, durationWeeks) => {
 // 1. Get Upload URL
 const getUploadUrl = async (req, res) => {
   try {
-    const userId = req.user.UserId; // Capital U based on your token
+    const userId = req.user.UserId;
     const { contentTypes } = req.body; 
 
     if (!contentTypes || !Array.isArray(contentTypes) || contentTypes.length === 0) {
@@ -62,37 +62,42 @@ const getUploadUrl = async (req, res) => {
 };
 
 // 2. Generate Plan
-// 2. Generate Plan
 const generatePlan = async (req, res) => {
   try {
     const userId = req.user.UserId;
-    // 1. ADD 'force' HERE
     const { prompt, imageKeys, force } = req.body; 
 
     const user = await prisma.user.findUnique({ where: { id: userId } });
     if (!user) return res.status(404).json({ error: 'User not found' });
 
-    // CHECK: Does an active plan exist?
-    const existingPlan = await prisma.aiPlan.findFirst({
+    // --- NEW: CHECK FOR BOTH AI AND MANUAL PLANS ---
+    const existingAiPlan = await prisma.aiPlan.findFirst({
       where: { userId, isActive: true }
     });
 
-    console.log("Existing Active Plan:", existingPlan);
+    const existingManualPlan = await prisma.manualPlan.findFirst({
+      where: { userId, isActive: true }
+    });
 
-    if (existingPlan && !force) {
+    if ((existingAiPlan || existingManualPlan) && !force) {
       return res.status(400).json({ 
         error: 'ACTIVE_PLAN_EXISTS', 
-        message: 'You already have an active plan. Do you want to deactivate it and generate a new one?' 
+        message: 'You already have an active plan. Do you want to deactivate it and generate a new AI plan?' 
       });
     }
 
-    // If force is true, deactivate the old plan
-    if (existingPlan && force) {
-      await prisma.aiPlan.update({
-        where: { id: existingPlan.id },
+    // If force is true, deactivate BOTH plan types
+    if (force) {
+      await prisma.aiPlan.updateMany({
+        where: { userId, isActive: true },
+        data: { isActive: false }
+      });
+      await prisma.manualPlan.updateMany({
+        where: { userId, isActive: true },
         data: { isActive: false }
       });
     }
+    // -----------------------------------------------
 
     const userContext = `
       Client Profile:
@@ -116,7 +121,6 @@ const generatePlan = async (req, res) => {
     let planName = "Phase 1: Customized Plan";
     let durationWeeks = 6;
 
-    // Loop through each day
     for (const day of daysToGenerate) {
       const systemPrompt = `You are a professional gym trainer. 
       ${userContext}
@@ -125,7 +129,7 @@ const generatePlan = async (req, res) => {
       
       ${bodyAnalysis ? `Previous Body Analysis: ${bodyAnalysis}` : "If physique photos are provided, briefly analyze the body type (max 30 words)."}
       
-      Provide exactly 6 to 7 exercises for THIS SPECIFIC DAY.
+      Provide exactly 5 to 6 exercises for THIS SPECIFIC DAY.
       
       Return ONLY this JSON structure:
       {
@@ -142,45 +146,34 @@ const generatePlan = async (req, res) => {
 
       const messages = [{ role: 'system', content: systemPrompt }];
 
-      // Only attach images on the FIRST day to save tokens
       if (imageKeys && imageKeys.length > 0 && day === daysToGenerate[0]) {
         const imageContent = [{ type: 'text', text: `Analyze my physique and give me my exercises for ${day}.` }];
-        
         for (const key of imageKeys) {
           const command = new GetObjectCommand({
             Bucket: process.env.NEON_BUCKET_NAME,
             Key: key,
           });
           const signedUrl = await getSignedUrl(s3, command, { expiresIn: 300 });
-          
-          imageContent.push({
-            type: 'image_url',
-            image_url: { url: signedUrl }
-          });
+          imageContent.push({ type: 'image_url', image_url: { url: signedUrl } });
         }
         messages.push({ role: 'user', content: imageContent });
       } else {
         messages.push({ role: 'user', content: `Generate my workout for ${day}.` });
       }
 
-      // Call Groq for this specific day
       const response = await groq.chat.completions.create({
         model: 'qwen/qwen3.8-27b',
         response_format: { type: 'json_object' },
         messages: messages,
         temperature: 0.4,
-        max_tokens: 900, // Safe per day
+        max_tokens: 600,
       });
 
       const aiPlan = JSON.parse(response.choices[0].message.content);
       
-      // Save the data from this day
-      if (aiPlan.bodyAnalysis && !bodyAnalysis) {
-        bodyAnalysis = aiPlan.bodyAnalysis;
-      }
+      if (aiPlan.bodyAnalysis && !bodyAnalysis) bodyAnalysis = aiPlan.bodyAnalysis;
       if (aiPlan.name) planName = aiPlan.name;
       if (aiPlan.durationWeeks) durationWeeks = Number(aiPlan.durationWeeks);
-
       if (aiPlan.workoutPlan && Array.isArray(aiPlan.workoutPlan.exercises)) {
         allExercises = [...allExercises, ...aiPlan.workoutPlan.exercises];
       }
@@ -189,13 +182,6 @@ const generatePlan = async (req, res) => {
     const startDate = new Date();
     const nextAnalysisDate = calculateEndDate(startDate, durationWeeks);
 
-    // Remove the old updateMany here, because we already deactivated it above using 'force' logic
-    // await prisma.aiPlan.updateMany({
-    //   where: { userId, isActive: true },
-    //   data: { isActive: false }
-    // });
-
-    // Combine everything into one massive plan
     const finalWorkoutData = {
       schedule: "5 days on, 2 off",
       bodyAnalysis: bodyAnalysis || "No image analysis provided.",
@@ -223,6 +209,7 @@ const generatePlan = async (req, res) => {
     res.status(500).json({ error: 'Failed to generate plan.' });
   }
 };
+
 // 3. Check Status
 const checkPlanStatus = async (req, res) => {
   try {
@@ -264,7 +251,7 @@ const updatePlan = async (req, res) => {
         durationWeeks: Number(durationWeeks),
         nextAnalysisDate: new Date(nextAnalysisDate),
         workoutData, 
-        isActive: true, // <-- Ensure it is saved as active
+        isActive: true, 
       },
     });
 
@@ -276,4 +263,3 @@ const updatePlan = async (req, res) => {
 };
 
 module.exports = { generatePlan, checkPlanStatus, getUploadUrl, updatePlan };
-
